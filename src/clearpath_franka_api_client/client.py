@@ -1,0 +1,197 @@
+"""Core operations for the Franka Desk REST API."""
+
+from ipaddress import ip_address as parse_ip_address
+from typing import Any, Literal
+
+import requests
+
+
+class DeskAPIError(requests.HTTPError):
+    """An unexpected HTTP response from the Desk API."""
+
+    def __init__(self, response: requests.Response) -> None:
+        self.status_code = response.status_code
+        self.code: str | None = None
+        self.details: Any = None
+        message = f"Desk API returned HTTP {response.status_code}"
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            code = body.get("code")
+            if isinstance(code, str):
+                self.code = code
+                message += f" ({code})"
+            description = body.get("message")
+            if isinstance(description, str):
+                message += f": {description}"
+            self.details = body.get("details")
+        super().__init__(message, response=response)
+
+
+class DeskProtocolError(RuntimeError):
+    """A successful response did not match the expected API format."""
+
+
+class FrankaClient:
+    """Connect to one robot. Certificate verification is disabled by default."""
+
+    def __init__(self, username: str, password: str, ip_address: str) -> None:
+        if not username or not password:
+            raise ValueError("Username and password must not be empty.")
+        address = parse_ip_address(ip_address)
+        host = f"[{address}]" if address.version == 6 else str(address)
+        self._base_url = f"https://{host}"
+        self._session = requests.Session()
+        self._session.auth = (username, password)
+        self._token: str | None = None
+        self.verify: bool | str = False
+
+    @property
+    def has_control_token(self) -> bool:
+        """Whether this client holds a token locally, not whether it is still valid."""
+        return self._token is not None
+
+    def close(self) -> None:
+        """Close HTTP connections without releasing the control token."""
+        self._session.close()
+
+    def __enter__(self) -> "FrankaClient":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        expected_status: int,
+        *,
+        token_required: bool = False,
+        payload: dict[str, Any] | None = None,
+        timeout: tuple[float, float | None] = (5.0, 5.0),
+    ) -> requests.Response:
+        headers = {}
+        if token_required:
+            if self._token is None:
+                raise RuntimeError(
+                    "This operation requires a control token; call take_control first."
+                )
+            headers["X-Control-Token"] = self._token
+        response = self._session.request(
+            method,
+            f"{self._base_url}{path}",
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+            verify=self.verify,
+            allow_redirects=False,
+        )
+        if response.status_code != expected_status:
+            raise DeskAPIError(response)
+        return response
+
+    def _get_json(self, path: str, expected_type: type) -> Any:
+        response = self._request("GET", path, 200)
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise DeskProtocolError(f"Desk API returned invalid JSON for {path}.") from exc
+        if not isinstance(result, expected_type):
+            raise DeskProtocolError(
+                f"Desk API returned an unexpected JSON type for {path}."
+            )
+        return result
+
+    def get_system_state(self) -> dict[str, Any]:
+        return self._get_json("/api/system", dict)
+
+    def get_system_version(self) -> dict[str, Any]:
+        return self._get_json("/api/system/software/version", dict)
+
+    def get_arm_info(self) -> dict[str, Any]:
+        return self._get_json("/api/arm", dict)
+
+    def get_joint_states(self) -> list[dict[str, Any]]:
+        result = self._get_json("/api/arm/joints", list)
+        if not all(isinstance(joint, dict) for joint in result):
+            raise DeskProtocolError("Desk API returned invalid joint states.")
+        return result
+
+    def get_arm_warnings(self) -> dict[str, Any]:
+        return self._get_json("/api/arm/warnings", dict)
+
+    def get_control_token_info(self) -> dict[str, Any]:
+        return self._get_json("/api/system/control-token", dict)
+
+    def get_operating_mode(self) -> dict[str, Any]:
+        return self._get_json("/api/system/operating-mode", dict)
+
+    def get_fci_state(self) -> dict[str, Any]:
+        return self._get_json("/api/fci", dict)
+
+    def take_control(self) -> None:
+        """Acquire a control token, waiting up to four seconds on the robot."""
+        if self._token is not None:
+            raise RuntimeError("This client already holds a control token.")
+        response = self._request(
+            "POST",
+            "/api/system/control-token:take",
+            200,
+            payload={"owner": "clearpath_franka_api_client", "timeout": 4.0},
+        )
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise DeskProtocolError("Desk API returned invalid control-token JSON.") from exc
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("token"), str)
+            or not result["token"]
+        ):
+            raise DeskProtocolError("Desk API did not return a valid control token.")
+        self._token = result["token"]
+
+    def release_control(self) -> None:
+        """Release the control token; retain it locally if the request fails."""
+        self._request(
+            "POST", "/api/system/control-token:release", 204, token_required=True
+        )
+        self._token = None
+
+    def discard_control_token(self) -> None:
+        """Forget a token locally without contacting the robot."""
+        self._token = None
+
+    def lock_joints(self) -> None:
+        self._request("POST", "/api/arm/joints:lock", 204, timeout=(5.0, 60.0))
+
+    def unlock_joints(self) -> None:
+        self._request(
+            "POST", "/api/arm/joints:unlock", 204,
+            token_required=True, timeout=(5.0, 60.0),
+        )
+
+    def activate_fci(self) -> None:
+        self._request(
+            "POST", "/api/fci:activate", 204,
+            token_required=True, timeout=(5.0, None),
+        )
+
+    def deactivate_fci(self) -> None:
+        self._request(
+            "POST", "/api/fci:deactivate", 204,
+            token_required=True, timeout=(5.0, None),
+        )
+
+    def set_operating_mode(self, mode: Literal["Execution", "Programming"]) -> None:
+        if mode not in ("Execution", "Programming"):
+            raise ValueError("Mode must be 'Execution' or 'Programming'.")
+        self._request(
+            "POST", "/api/system/operating-mode:change", 204,
+            token_required=True,
+            payload={"desiredOperatingMode": mode},
+            timeout=(5.0, None),
+        )
