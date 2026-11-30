@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clearpath-franka-api-client"
+version = "0.1.0"
+description = "Python client for the core Franka Desk REST API"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = ["requests>=2.31,<3"]
+
+[project.scripts]
+franka-api = "clearpath_franka_api_client.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+clearpath_franka_api_client = ["py.typed"]
