@@ -1,9 +1,43 @@
 """Core operations for the Franka Desk REST API."""
 
+import json
+import re
+import sys
+import warnings
+from functools import lru_cache
+from importlib.resources import files
 from ipaddress import ip_address as parse_ip_address
 from typing import Any, Literal
 
 import requests
+
+
+@lru_cache(maxsize=1)
+def _response_descriptions() -> tuple[dict[str, Any], dict[str, str]]:
+    specification = json.loads(
+        files("clearpath_franka_api_client").joinpath("deskapi.json").read_text(encoding="utf-8")
+    )
+    universal_responses = dict(
+        re.findall(
+            r"^\| __(\d{3})__ \| (.*?)\s*\|$",
+            specification["info"]["description"],
+            re.MULTILINE,
+        )
+    )
+    return specification["paths"], universal_responses
+
+
+def _report_response(method: str, path: str, status: int) -> None:
+    paths, universal_responses = _response_descriptions()
+    description = (
+        paths.get(path, {}).get(method.lower(), {}).get("responses", {})
+        .get(str(status), {}).get("description")
+    )
+    if description is None:
+        description = universal_responses.get(
+            str(status), "No endpoint-specific description in the Desk API specification."
+        )
+    print(f"{method} {path}: HTTP {status}: {description}", file=sys.stderr)
 
 
 class DeskAPIError(requests.HTTPError):
@@ -43,6 +77,7 @@ class FrankaClient:
         address = parse_ip_address(ip_address)
         host = f"[{address}]" if address.version == 6 else str(address)
         self._base_url = f"https://{host}"
+        _response_descriptions()
         self._session = requests.Session()
         self._session.auth = (username, password)
         self._token: str | None = None
@@ -80,15 +115,21 @@ class FrankaClient:
                     "This operation requires a control token; call take_control first."
                 )
             headers["X-Control-Token"] = self._token
-        response = self._session.request(
-            method,
-            f"{self._base_url}{path}",
-            headers=headers,
-            json=payload,
-            timeout=timeout,
-            verify=self.verify,
-            allow_redirects=False,
-        )
+        with warnings.catch_warnings():
+            if self.verify is False:
+                warnings.simplefilter(
+                    "ignore", requests.packages.urllib3.exceptions.InsecureRequestWarning
+                )
+            response = self._session.request(
+                method,
+                f"{self._base_url}{path}",
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+                verify=self.verify,
+                allow_redirects=False,
+            )
+        _report_response(method, path, response.status_code)
         if response.status_code != expected_status:
             raise DeskAPIError(response)
         return response

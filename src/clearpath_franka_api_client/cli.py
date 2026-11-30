@@ -59,12 +59,23 @@ Responses:
     return parser
 
 
-def _with_control(client: FrankaClient, operations: Sequence[Callable[[], None]]) -> None:
+def _with_control(
+    client: FrankaClient,
+    operations: Sequence[Callable[[], None]],
+    *,
+    report_fci_status: bool = False,
+) -> None:
     print("Taking control.", file=sys.stderr)
     client.take_control()
     try:
         for operation in operations:
+            print(f"Executing operation: {operation.__name__}", file=sys.stderr)
             operation()
+        if report_fci_status:
+            print(
+                f"FCI before releasing control: {json.dumps(client.get_fci_state())}",
+                file=sys.stderr,
+            )
     finally:
         original_error = sys.exc_info()[1]
         print("Releasing control.", file=sys.stderr)
@@ -74,6 +85,11 @@ def _with_control(client: FrankaClient, operations: Sequence[Callable[[], None]]
             if original_error is None:
                 raise
             print(f"Failed to release control: {exc}. Check Desk.", file=sys.stderr)
+    if report_fci_status:
+        print(
+            f"FCI after releasing control: {json.dumps(client.get_fci_state())}",
+            file=sys.stderr,
+        )
 
 
 def _run(client: FrankaClient, args: argparse.Namespace) -> None:
@@ -94,7 +110,9 @@ def _run(client: FrankaClient, args: argparse.Namespace) -> None:
     elif args.command == "unlock":
         _with_control(client, [client.unlock_joints])
     elif args.command == "enable":
-        _with_control(client, [client.unlock_joints, client.activate_fci])
+        _with_control(
+            client, [client.unlock_joints, client.activate_fci], report_fci_status=True
+        )
     elif args.command == "disable":
         _with_control(client, [client.deactivate_fci, client.lock_joints])
     elif args.command == "mode":
@@ -102,7 +120,7 @@ def _run(client: FrankaClient, args: argparse.Namespace) -> None:
         _with_control(client, [lambda: client.set_operating_mode(mode)])
     elif args.command == "fci":
         operation = client.activate_fci if args.action == "activate" else client.deactivate_fci
-        _with_control(client, [operation])
+        _with_control(client, [operation], report_fci_status=args.action == "activate")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -110,15 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not args.ip or not args.username or not args.password:
             raise ValueError("--ip, --username and --password must not be empty.")
-        print(
-            "Warning: command-line passwords may be visible to other users and in shell history.",
-            file=sys.stderr,
-        )
         with FrankaClient(args.username, args.password, args.ip) as client:
-            print(
-                "Warning: HTTPS certificate verification is disabled; use a trusted network.",
-                file=sys.stderr,
-            )
             _run(client, args)
             if args.command != "status":
                 print("Done.")

@@ -18,4 +18,4 @@ franka-api = "clearpath_franka_api_client.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-clearpath_franka_api_client = ["py.typed"]
+clearpath_franka_api_client = ["py.typed", "deskapi.json"]
