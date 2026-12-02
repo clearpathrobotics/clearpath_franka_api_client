@@ -46,6 +46,24 @@ Responses:
         "kind",
         choices=("system", "version", "arm", "joints", "warnings", "control", "mode", "fci"),
     )
+    log = commands.add_parser(
+        "log",
+        help="retrieve robot logs",
+        description="Retrieve text logs or the encrypted binary system log.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+Responses:
+  safety : safety log (text)
+  cyclic : cyclic system information (text)
+  events : system events (text)
+  system : encrypted system log (binary)
+""",
+    )
+    log.add_argument("kind", choices=("safety", "cyclic", "events", "system"))
+    log.add_argument(
+        "--output", metavar="FILE",
+        help="save to a new file (default: log_<kind>.txt or log_<kind>.bin)",
+    )
     commands.add_parser("lock", help="lock the joints")
     commands.add_parser("unlock", help="unlock the joints")
     commands.add_parser("enable", help="unlock the joints and activate FCI")
@@ -105,6 +123,19 @@ def _run(client: FrankaClient, args: argparse.Namespace) -> None:
             "fci": client.get_fci_state,
         }
         print(json.dumps(status[args.kind](), indent=2))
+    elif args.command == "log":
+        logs = {
+            "safety": client.get_safety_log,
+            "cyclic": client.get_cyclic_logs,
+            "events": client.get_event_logs,
+            "system": client.get_system_log,
+        }
+        data = logs[args.kind]()
+        extension = "txt" if isinstance(data, str) else "bin"
+        filename = args.output if args.output is not None else f"log_{args.kind}.{extension}"
+        with open(filename, "xb") as output:
+            output.write(data.encode("utf-8") if isinstance(data, str) else data)
+        print(f"Log saved to {filename}.", file=sys.stderr)
     elif args.command == "lock":
         client.lock_joints()
     elif args.command == "unlock":
@@ -130,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("--ip, --username and --password must not be empty.")
         with FrankaClient(args.username, args.password, args.ip) as client:
             _run(client, args)
-            if args.command != "status":
+            if args.command not in ("status", "log"):
                 print("Done.")
     except DeskAPIError as exc:
         print(f"Desk API error: {exc}", file=sys.stderr)

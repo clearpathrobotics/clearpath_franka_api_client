@@ -22,6 +22,8 @@ Provide the IP address, username, and password as command-line options:
 ```bash
 read -rs -p "Desk password: " desk_password; printf '\n'
 franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" status system
+franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" log events
+franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" log system --output system-log.bin
 franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" enable
 franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" mode programming
 franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" disable
@@ -32,7 +34,10 @@ unset desk_password
 locks the joints. `mode` changes the operating mode without activating FCI.
 
 Use `franka-api --help` for all commands and `franka-api status --help` for
-available status queries.
+available status queries. Use `franka-api log --help` for safety, cyclic,
+events, and encrypted system logs. By default, logs are saved in the current
+directory as `log_<kind>.txt` for text or `log_<kind>.bin` for binary.
+Use `--output FILE` to choose another path. Output files must not already exist.
 
 ## Python usage
 
@@ -43,6 +48,7 @@ from clearpath_franka_api_client import FrankaClient
 
 with FrankaClient("Administrator", getpass("Desk password: "), "192.168.132.40") as robot:
     print(robot.get_system_state())
+    print(robot.get_event_logs())
 ```
 
 For control operations in Python, call `robot.take_control()` first and

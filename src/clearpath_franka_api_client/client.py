@@ -173,6 +173,36 @@ class FrankaClient:
     def get_fci_state(self) -> dict[str, Any]:
         return self._get_json("/api/fci", dict)
 
+    def _get_log(self, path: str, content_type: str) -> bytes:
+        response = self._request("GET", path, 200)
+        actual_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if actual_type != content_type:
+            raise DeskProtocolError(f"Desk API returned an unexpected content type for {path}.")
+        return response.content
+
+    def _get_text_log(self, path: str) -> str:
+        content = self._get_log(path, "text/plain")
+        try:
+            return content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DeskProtocolError(f"Desk API returned invalid UTF-8 for {path}.") from exc
+
+    def get_safety_log(self) -> str:
+        """Return the safety log as UTF-8 text."""
+        return self._get_text_log("/api/safety/log")
+
+    def get_system_log(self) -> bytes:
+        """Return the encrypted system log as bytes."""
+        return self._get_log("/api/system/log", "application/octet-stream")
+
+    def get_cyclic_logs(self) -> str:
+        """Return the public cyclic system logs as UTF-8 text."""
+        return self._get_text_log("/api/system/log/public/cyclic")
+
+    def get_event_logs(self) -> str:
+        """Return the public event system logs as UTF-8 text."""
+        return self._get_text_log("/api/system/log/public/events")
+
     def take_control(self) -> None:
         """Acquire a control token, waiting up to four seconds on the robot."""
         if self._token is not None:
