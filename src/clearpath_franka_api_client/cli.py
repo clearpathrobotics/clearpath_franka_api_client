@@ -68,7 +68,9 @@ Responses:
     commands.add_parser("unlock", help="unlock the joints")
     commands.add_parser("enable", help="unlock the joints and activate FCI")
     commands.add_parser("disable", help="deactivate FCI and lock the joints")
-    commands.add_parser("mode", help="change the operating mode").add_argument(
+    commands.add_parser(
+        "mode", help="change the operating mode and activate FCI"
+    ).add_argument(
         "mode", choices=("execution", "programming")
     )
     commands.add_parser("fci", help="change the FCI state").add_argument(
@@ -137,7 +139,7 @@ def _run(client: FrankaClient, args: argparse.Namespace) -> None:
         _with_control(client, [client.deactivate_fci, client.lock_joints])
     elif args.command == "mode":
         mode = "Execution" if args.mode == "execution" else "Programming"
-        _with_control(client, [lambda: client.set_operating_mode(mode)])
+        _with_control(client, [lambda: client.set_operating_mode(mode), client.activate_fci])
     elif args.command == "fci":
         operation = client.activate_fci if args.action == "activate" else client.deactivate_fci
         _with_control(client, [operation])

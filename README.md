@@ -20,18 +20,16 @@ Activate `.venv` in each new shell before using the client.
 Provide the IP address, username, and password as command-line options:
 
 ```bash
-read -rs -p "Desk password: " desk_password; printf '\n'
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" status system
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" log events
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" log system --output system-log.bin
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" enable
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" mode programming
-franka-api --ip 192.168.132.40 --username Administrator --password "$desk_password" disable
-unset desk_password
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" status system
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" log events
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" log system --output system-log.bin
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" enable
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" mode programming
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" disable
 ```
 
 `enable` unlocks the joints and activates FCI. `disable` deactivates FCI and
-locks the joints. `mode` changes the operating mode without activating FCI.
+locks the joints. `mode` changes the operating mode and then activates FCI.
 
 Use `franka-api --help` for all commands and `franka-api status --help` for
 available status queries. Use `franka-api log --help` for safety, cyclic,
@@ -46,7 +44,7 @@ from getpass import getpass
 
 from clearpath_franka_api_client import FrankaClient
 
-with FrankaClient("Administrator", getpass("Desk password: "), "192.168.132.40") as robot:
+with FrankaClient(input("Desk username: "), getpass("Desk password: "), "Desk ip") as robot:
     print(robot.get_system_state())
     print(robot.get_event_logs())
 ```
@@ -59,8 +57,5 @@ For control operations in Python, call `robot.take_control()` first and
 - These commands control a physical robot. Follow its safety procedures.
 - If an operation fails or times out, check Desk before retrying; the operation
   may have completed or control may still be held.
-- Passwords passed to the CLI may be visible in process listings.
-- Certificate verification is disabled by default; use only a trusted network.
-  In Python, set `robot.verify = True` or provide a trusted CA bundle path.
 
 The robot's API documentation is available at `https://<robot-ip>/deskapi/`.
