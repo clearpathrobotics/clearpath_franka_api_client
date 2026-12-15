@@ -23,13 +23,26 @@ Provide the IP address, username, and password as command-line options:
 franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" status system
 franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" log events
 franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" log system --output system-log.bin
-franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" enable
-franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" mode programming
-franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" disable
 ```
 
+These one-time status and log commands close the client after execution.
+`enable`, `disable`, `mode`, and `fci` must be run in an interactive session.
+Standalone `unlock` takes and releases control for that command.
 `enable` unlocks the joints and activates FCI. `disable` deactivates FCI and
 locks the joints. `mode` changes the operating mode and then activates FCI.
+
+To hold control across multiple commands, run:
+
+```bash
+franka-api --ip "$desk_ip" --username "$desk_username" --password "$desk_password" session
+```
+
+Enter commands such as `enable`, `mode execution`, `fci deactivate`, or
+`status fci` at the prompt; enter `--help` to list interactive commands.
+Enter `exit` or press Ctrl-C (or Ctrl-D) to release
+control and exit; releasing control may disable the robot. An operation error
+also ends the session and attempts release. A forced Desk takeover is not
+monitored automatically; Abrupt process termination can leave control held.
 
 Use `franka-api --help` for all commands and `franka-api status --help` for
 available status queries. Use `franka-api log --help` for safety, cyclic,

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shlex
 import sys
 from collections.abc import Callable, Sequence
 
@@ -10,7 +11,7 @@ import requests
 from .client import DeskAPIError, DeskProtocolError, FrankaClient
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(*, interactive: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Inspect and control one physical Franka robot.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -19,11 +20,12 @@ Control commands print "Done." on success; diagnostics and errors go to stderr.
 Use COMMAND --help for command-specific arguments.
 """,
     )
-    parser.add_argument("--ip", required=True, help="robot IP address")
-    parser.add_argument("--username", required=True, help="Desk username")
-    parser.add_argument(
-        "--password", required=True, help="Desk password (visible in process arguments)"
-    )
+    if not interactive:
+        parser.add_argument("--ip", required=True, help="robot IP address")
+        parser.add_argument("--username", required=True, help="Desk username")
+        parser.add_argument(
+            "--password", required=True, help="Desk password (visible in process arguments)"
+        )
     commands = parser.add_subparsers(dest="command", required=True)
     status = commands.add_parser(
         "status",
@@ -66,16 +68,18 @@ Responses:
     )
     commands.add_parser("lock", help="lock the joints")
     commands.add_parser("unlock", help="unlock the joints")
-    commands.add_parser("enable", help="unlock the joints and activate FCI")
-    commands.add_parser("disable", help="deactivate FCI and lock the joints")
-    commands.add_parser(
-        "mode", help="change the operating mode and activate FCI"
-    ).add_argument(
-        "mode", choices=("execution", "programming")
-    )
-    commands.add_parser("fci", help="change the FCI state").add_argument(
-        "action", choices=("activate", "deactivate")
-    )
+    if interactive:
+        commands.add_parser("enable", help="unlock the joints and activate FCI")
+        commands.add_parser("disable", help="deactivate FCI and lock the joints")
+        commands.add_parser(
+            "mode", help="change the operating mode and activate FCI"
+        ).add_argument("mode", choices=("execution", "programming"))
+        commands.add_parser("fci", help="change the FCI state").add_argument(
+            "action", choices=("activate", "deactivate")
+        )
+        commands.add_parser("exit", help="release control and exit the session")
+    else:
+        commands.add_parser("session", help="hold control and run commands interactively")
     return parser
 
 
@@ -103,7 +107,16 @@ def _with_control(
                 print(f"Failed to release control: {exc}. Check Desk.", file=sys.stderr)
 
 
-def _run(client: FrankaClient, args: argparse.Namespace) -> None:
+def _run(
+    client: FrankaClient, args: argparse.Namespace, *, control_held: bool = False
+) -> None:
+    def run_control_operations(operations: Sequence[Callable[[], None]]) -> None:
+        if control_held:
+            for operation in operations:
+                operation()
+        else:
+            _with_control(client, operations)
+
     if args.command == "status":
         status = {
             "system": client.get_system_state,
@@ -132,17 +145,46 @@ def _run(client: FrankaClient, args: argparse.Namespace) -> None:
     elif args.command == "lock":
         client.lock_joints()
     elif args.command == "unlock":
-        _with_control(client, [client.unlock_joints])
+        run_control_operations([client.unlock_joints])
     elif args.command == "enable":
-        _with_control(client, [client.unlock_joints, client.activate_fci])
+        run_control_operations([client.unlock_joints, client.activate_fci])
     elif args.command == "disable":
-        _with_control(client, [client.deactivate_fci, client.lock_joints])
+        run_control_operations([client.deactivate_fci, client.lock_joints])
     elif args.command == "mode":
         mode = "Execution" if args.mode == "execution" else "Programming"
-        _with_control(client, [lambda: client.set_operating_mode(mode), client.activate_fci])
+        run_control_operations([lambda: client.set_operating_mode(mode), client.activate_fci])
     elif args.command == "fci":
         operation = client.activate_fci if args.action == "activate" else client.deactivate_fci
-        _with_control(client, [operation])
+        run_control_operations([operation])
+    elif args.command == "session":
+        _with_control(client, [lambda: _interactive_session(client)])
+
+
+def _interactive_session(client: FrankaClient) -> None:
+    parser = _parser(interactive=True)
+    print("Control held. Enter commands, or use exit or Ctrl-C to release control.", file=sys.stderr)
+    while True:
+        try:
+            line = input("franka> ")
+        except EOFError:
+            print(file=sys.stderr)
+            return
+        try:
+            words = shlex.split(line)
+        except ValueError as exc:
+            print(f"Invalid command: {exc}", file=sys.stderr)
+            continue
+        if not words:
+            continue
+        try:
+            args = parser.parse_args(words)
+        except SystemExit:
+            continue
+        if args.command == "exit":
+            return
+        _run(client, args, control_held=True)
+        if args.command not in ("status", "log"):
+            print("Done.")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
