@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import time
 import warnings
 from functools import lru_cache
 from importlib.resources import files
@@ -37,7 +38,25 @@ def _report_response(method: str, path: str, status: int) -> None:
         description = universal_responses.get(
             str(status), "No endpoint-specific description in the Desk API specification."
         )
-    print(f"{method} {path}: HTTP {status}: {description}", file=sys.stderr)
+    print(f"Response: {method} {path}: HTTP {status}: {description}", file=sys.stderr)
+
+
+def _report_request(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any] | None,
+    data: str | bytes | None,
+) -> None:
+    print(f"Request: {method} {url}", file=sys.stderr)
+    for name, value in headers.items():
+        if name.lower() == "x-control-token":
+            value = "<redacted>"
+        print(f"  {name}: {value}", file=sys.stderr)
+    if payload is not None:
+        print(f"  JSON body: {json.dumps(payload)}", file=sys.stderr)
+    elif data is not None:
+        print(f"  Body: {data!r}", file=sys.stderr)
 
 
 class DeskAPIError(requests.HTTPError):
@@ -106,15 +125,30 @@ class FrankaClient:
         *,
         token_required: bool = False,
         payload: dict[str, Any] | None = None,
+        data: str | bytes | None = None,
         timeout: tuple[float, float | None] = (5.0, 5.0),
     ) -> requests.Response:
-        headers = {}
+        headers = {"Accept": "*/*"}
         if token_required:
             if self._token is None:
                 raise RuntimeError(
                     "This operation requires a control token; call take_control first."
                 )
             headers["X-Control-Token"] = self._token
+        request_data: dict[str, Any] = {
+            "headers": headers,
+            "timeout": timeout,
+            "verify": self.verify,
+            "allow_redirects": False,
+        }
+        if payload is not None:
+            request_data["json"] = payload
+        elif data is not None:
+            request_data["data"] = data
+        else:
+            request_data["json"] = None
+        url = f"{self._base_url}{path}"
+        # _report_request(method, url, headers, payload, data)
         with warnings.catch_warnings():
             if self.verify is False:
                 warnings.simplefilter(
@@ -122,12 +156,8 @@ class FrankaClient:
                 )
             response = self._session.request(
                 method,
-                f"{self._base_url}{path}",
-                headers=headers,
-                json=payload,
-                timeout=timeout,
-                verify=self.verify,
-                allow_redirects=False,
+                url,
+                **request_data,
             )
         _report_response(method, path, response.status_code)
         if response.status_code != expected_status:
@@ -172,6 +202,25 @@ class FrankaClient:
 
     def get_fci_state(self) -> dict[str, Any]:
         return self._get_json("/api/fci", dict)
+
+    def wait_for_fci_status(
+        self,
+        status: Literal["Active", "Inactive"],
+        timeout: float = 30.0,
+        interval: float = 0.5,
+    ) -> dict[str, Any]:
+        """Poll the FCI state until it reports status, raising TimeoutError otherwise."""
+        deadline = time.monotonic() + timeout
+        while True:
+            state = self.get_fci_state()
+            if state.get("status") == status:
+                return state
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"FCI did not become {status} within {timeout:g} s; last state: "
+                    f"{json.dumps(state)}"
+                )
+            time.sleep(interval)
 
     def _get_log(self, path: str, content_type: str) -> bytes:
         response = self._request("GET", path, 200)
@@ -248,13 +297,13 @@ class FrankaClient:
     def activate_fci(self) -> None:
         self._request(
             "POST", "/api/fci:activate", 204,
-            token_required=True, timeout=(5.0, None),
+            token_required=True, data="", timeout=(5.0, None),
         )
 
     def deactivate_fci(self) -> None:
         self._request(
             "POST", "/api/fci:deactivate", 204,
-            token_required=True, timeout=(5.0, None),
+            token_required=True, data="", timeout=(5.0, None),
         )
 
     def set_operating_mode(self, mode: Literal["Execution", "Programming"]) -> None:
