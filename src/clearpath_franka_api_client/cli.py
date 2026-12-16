@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import select
 import shlex
 import sys
 from collections.abc import Callable, Sequence
@@ -97,7 +99,7 @@ def _with_control(
             operation()
     finally:
         original_error = sys.exc_info()[1]
-        if release_control:
+        if release_control and client.has_control_token:
             print("Releasing control.", file=sys.stderr)
             try:
                 client.release_control()
@@ -165,7 +167,13 @@ def _interactive_session(client: FrankaClient) -> None:
     print("Control held. Enter commands, or use exit or Ctrl-C to release control.", file=sys.stderr)
     while True:
         try:
-            line = input("franka> ")
+            if os.name == "posix" and sys.stdin.isatty():
+                print("franka> ", end="", flush=True)
+                while not select.select([sys.stdin], [], [], 2.0)[0]:
+                    _check_session_control(client)
+                line = input()
+            else:
+                line = input("franka> ")
         except EOFError:
             print(file=sys.stderr)
             return
@@ -182,9 +190,20 @@ def _interactive_session(client: FrankaClient) -> None:
             continue
         if args.command == "exit":
             return
+        if not _check_session_control(client):
+            continue
         _run(client, args, control_held=True)
         if args.command not in ("status", "log"):
             print("Done.")
+
+
+def _check_session_control(client: FrankaClient) -> bool:
+    try:
+        client.check_control()
+    except (requests.RequestException, DeskProtocolError) as exc:
+        print(f"Cannot confirm control: {exc}. No command was sent.", file=sys.stderr)
+        return False
+    return True
 
 
 def main(argv: Sequence[str] | None = None) -> int:

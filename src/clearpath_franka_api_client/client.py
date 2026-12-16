@@ -1,6 +1,7 @@
 """Core operations for the Franka Desk REST API."""
 
 import json
+import math
 import re
 import sys
 import time
@@ -39,24 +40,6 @@ def _report_response(method: str, path: str, status: int) -> None:
             str(status), "No endpoint-specific description in the Desk API specification."
         )
     print(f"Response: {method} {path}: HTTP {status}: {description}", file=sys.stderr)
-
-
-def _report_request(
-    method: str,
-    url: str,
-    headers: dict[str, str],
-    payload: dict[str, Any] | None,
-    data: str | bytes | None,
-) -> None:
-    print(f"Request: {method} {url}", file=sys.stderr)
-    for name, value in headers.items():
-        if name.lower() == "x-control-token":
-            value = "<redacted>"
-        print(f"  {name}: {value}", file=sys.stderr)
-    if payload is not None:
-        print(f"  JSON body: {json.dumps(payload)}", file=sys.stderr)
-    elif data is not None:
-        print(f"  Body: {data!r}", file=sys.stderr)
 
 
 class DeskAPIError(requests.HTTPError):
@@ -100,6 +83,7 @@ class FrankaClient:
         self._session = requests.Session()
         self._session.auth = (username, password)
         self._token: str | None = None
+        self._token_id: int | None = None
         self.verify: bool | str = False
 
     @property
@@ -126,7 +110,8 @@ class FrankaClient:
         token_required: bool = False,
         payload: dict[str, Any] | None = None,
         data: str | bytes | None = None,
-        timeout: tuple[float, float | None] = (5.0, 5.0),
+        timeout: tuple[float, float] = (5.0, 5.0),
+        report_success: bool = True,
     ) -> requests.Response:
         headers = {"Accept": "*/*"}
         if token_required:
@@ -148,24 +133,30 @@ class FrankaClient:
         else:
             request_data["json"] = None
         url = f"{self._base_url}{path}"
-        # _report_request(method, url, headers, payload, data)
         with warnings.catch_warnings():
             if self.verify is False:
                 warnings.simplefilter(
                     "ignore", requests.packages.urllib3.exceptions.InsecureRequestWarning
                 )
-            response = self._session.request(
-                method,
-                url,
-                **request_data,
-            )
-        _report_response(method, path, response.status_code)
+            try:
+                response = self._session.request(method, url, **request_data)
+            except requests.Timeout as exc:
+                if method != "POST":
+                    raise
+                raise requests.Timeout(
+                    f"{method} {path} timed out; the operation outcome is unknown. Check Desk."
+                ) from exc
+        if report_success or response.status_code != expected_status:
+            _report_response(method, path, response.status_code)
         if response.status_code != expected_status:
             raise DeskAPIError(response)
         return response
 
-    def _get_json(self, path: str, expected_type: type) -> Any:
-        response = self._request("GET", path, 200)
+    def _get_json(
+        self, path: str, expected_type: type, *, timeout: tuple[float, float] = (5.0, 5.0),
+        report_success: bool = True,
+    ) -> Any:
+        response = self._request("GET", path, 200, timeout=timeout, report_success=report_success)
         try:
             result = response.json()
         except ValueError as exc:
@@ -197,6 +188,23 @@ class FrankaClient:
     def get_control_token_info(self) -> dict[str, Any]:
         return self._get_json("/api/system/control-token", dict)
 
+    def check_control(self) -> None:
+        """Check ownership, forgetting the token only if Desk confirms it is no longer active."""
+        if self._token_id is None:
+            raise RuntimeError("No control token to check.")
+        state = self._get_json("/api/system/control-token", dict, report_success=False)
+        if "owner" not in state:
+            raise DeskProtocolError("Desk did not report control ownership.")
+        if state["owner"] is not None:
+            token_id = state.get("tokenId")
+            if (not isinstance(state["owner"], str) or type(token_id) is not int
+                    or not 0 <= token_id <= 0xFFFFFFFF):
+                raise DeskProtocolError("Desk returned an invalid control-token state.")
+            if token_id == self._token_id:
+                return
+        self.discard_control_token()
+        raise RuntimeError("Desk reports that this client no longer holds control.")
+
     def get_operating_mode(self) -> dict[str, Any]:
         return self._get_json("/api/system/operating-mode", dict)
 
@@ -210,17 +218,24 @@ class FrankaClient:
         interval: float = 0.5,
     ) -> dict[str, Any]:
         """Poll the FCI state until it reports status, raising TimeoutError otherwise."""
+        if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(interval) or interval <= 0:
+            raise ValueError("timeout and interval must be finite and positive.")
         deadline = time.monotonic() + timeout
-        while True:
-            state = self.get_fci_state()
+        while (remaining := deadline - time.monotonic()) > 0:
+            limit = min(5.0, remaining)
+            try:
+                state = self._get_json("/api/fci", dict, timeout=(limit, limit))
+            except requests.Timeout as exc:
+                if time.monotonic() < deadline:
+                    raise
+                raise TimeoutError(f"FCI was not confirmed {status} within {timeout:g} s.") from exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if state.get("status") == status:
                 return state
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"FCI did not become {status} within {timeout:g} s; last state: "
-                    f"{json.dumps(state)}"
-                )
-            time.sleep(interval)
+            time.sleep(min(interval, remaining))
+        raise TimeoutError(f"FCI was not confirmed {status} within {timeout:g} s.")
 
     def _get_log(self, path: str, content_type: str) -> bytes:
         response = self._request("GET", path, 200)
@@ -273,17 +288,23 @@ class FrankaClient:
         ):
             raise DeskProtocolError("Desk API did not return a valid control token.")
         self._token = result["token"]
+        token_id = result.get("tokenId")
+        if type(token_id) is not int or not 0 <= token_id <= 0xFFFFFFFF:
+            self.release_control()
+            raise DeskProtocolError("Desk API returned an invalid tokenId; released control.")
+        self._token_id = token_id
 
     def release_control(self) -> None:
         """Release the control token; retain it locally if the request fails."""
         self._request(
             "POST", "/api/system/control-token:release", 204, token_required=True
         )
-        self._token = None
+        self.discard_control_token()
 
     def discard_control_token(self) -> None:
         """Forget a token locally without contacting the robot."""
         self._token = None
+        self._token_id = None
 
     def lock_joints(self) -> None:
         self._request("POST", "/api/arm/joints:lock", 204, timeout=(5.0, 60.0))
@@ -297,13 +318,13 @@ class FrankaClient:
     def activate_fci(self) -> None:
         self._request(
             "POST", "/api/fci:activate", 204,
-            token_required=True, data="", timeout=(5.0, None),
+            token_required=True, data="", timeout=(5.0, 60.0),
         )
 
     def deactivate_fci(self) -> None:
         self._request(
             "POST", "/api/fci:deactivate", 204,
-            token_required=True, data="", timeout=(5.0, None),
+            token_required=True, data="", timeout=(5.0, 60.0),
         )
 
     def set_operating_mode(self, mode: Literal["Execution", "Programming"]) -> None:
@@ -313,5 +334,5 @@ class FrankaClient:
             "POST", "/api/system/operating-mode:change", 204,
             token_required=True,
             payload={"desiredOperatingMode": mode},
-            timeout=(5.0, None),
+            timeout=(5.0, 60.0),
         )

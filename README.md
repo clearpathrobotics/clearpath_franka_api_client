@@ -41,8 +41,11 @@ Enter commands such as `enable`, `mode execution`, `fci deactivate`, or
 `status fci` at the prompt; enter `--help` to list interactive commands.
 Enter `exit` or press Ctrl-C (or Ctrl-D) to release
 control and exit; releasing control may disable the robot. An operation error
-also ends the session and attempts release. A forced Desk takeover is not
-monitored automatically; Abrupt process termination can leave control held.
+also ends the session and attempts release. The session checks the active token ID
+before dispatching commands and every two seconds while waiting at a POSIX terminal.
+A pending Desk request alone does not release control. Confirmed ownership loss
+ends the session without releasing or retaking the token. If ownership cannot be
+verified, commands are withheld. Abrupt process termination can leave control held.
 
 Use `franka-api --help` for all commands and `franka-api status --help` for
 available status queries. Use `franka-api log --help` for safety, cyclic,
@@ -53,13 +56,24 @@ Use `--output FILE` to choose another path. Output files must not already exist.
 ## Python usage
 
 ```python
-from getpass import getpass
+import argparse
+import json
 
 from clearpath_franka_api_client import FrankaClient
 
-with FrankaClient(input("Desk username: "), getpass("Desk password: "), "Desk ip") as robot:
-    print(robot.get_system_state())
+parser = argparse.ArgumentParser(description="Read Franka system status and events.")
+parser.add_argument("--ip", required=True, help="Robot IP address")
+parser.add_argument("--username", required=True, help="Desk username")
+parser.add_argument("--password", required=True, help="Desk password")
+args = parser.parse_args()
+
+with FrankaClient(ip_address=args.ip, username=args.username, password=args.password) as robot:
+    print(json.dumps(robot.get_system_state(), indent=2))
     print(robot.get_event_logs())
+```
+
+```bash
+python robot_status.py --ip "$desk_ip" --username "$desk_username" --password "$desk_password"
 ```
 
 For control operations in Python, call `robot.take_control()` first and
@@ -70,5 +84,15 @@ For control operations in Python, call `robot.take_control()` first and
 - These commands control a physical robot. Follow its safety procedures.
 - If an operation fails or times out, check Desk before retrying; the operation
   may have completed or control may still be held.
+- FCI and mode-change commands use a five-second connect timeout and a
+  60-second read timeout. The client does not retry timed-out commands.
 
-The robot's API documentation is available at `https://<robot-ip>/deskapi/`.
+The bundled specification describes Desk API 1.0; this is not a firmware
+compatibility certification. Check the API documentation on your robot at
+`https://<robot-ip>/deskapi/`.
+
+## Licensing
+
+The client code is [BSD-3-Clause](LICENSE). The bundled
+[Desk API specification](src/clearpath_franka_api_client/deskapi.json) from
+Franka Robotics is distributed under [Apache-2.0](LICENSE-Apache-2.0).
